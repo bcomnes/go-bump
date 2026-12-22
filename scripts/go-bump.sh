@@ -148,6 +148,7 @@ VERSION_TYPE=${VERSION_TYPE:-}
 NEW_VERSION=${NEW_VERSION:-}
 WORKDIR=${WORKDIR:-.}
 CONFIG=${CONFIG:-}
+USE_CONFIG=${USE_CONFIG:-}
 VERSION_FILE=${VERSION_FILE:-}
 FILES=${FILES:-}
 BUMP_FILES=${BUMP_FILES:-}
@@ -163,8 +164,10 @@ SEED_PROXY=${SEED_PROXY:-}
 MAJOR_BRANCH=${MAJOR_BRANCH:-}
 PRE_PUBLISH=${PRE_PUBLISH:-}
 POST_PUBLISH=${POST_PUBLISH:-}
+RUN_PUBLISH_HOOKS=${RUN_PUBLISH_HOOKS:-}
 RELEASE_ASSETS=${RELEASE_ASSETS:-}
 RELEASE_ASSETS_DIR=${RELEASE_ASSETS_DIR:-}
+UPLOAD_RELEASE_ASSETS=${UPLOAD_RELEASE_ASSETS:-}
 GIT_USERNAME=${GIT_USERNAME:-${GITHUB_ACTOR:-github-actions}}
 GIT_EMAIL=${GIT_EMAIL:-${GITHUB_ACTOR:-github-actions}@users.noreply.github.com}
 GH_TOKEN=${GH_TOKEN:-${GITHUB_TOKEN:-}}
@@ -176,12 +179,25 @@ for pair in \
 done
 
 for pair in \
+  "use-config:$USE_CONFIG" \
   "skip-docs:$SKIP_DOCS" \
   "create-release:$CREATE_RELEASE" \
   "seed-proxy:$SEED_PROXY" \
-  "major-branch:$MAJOR_BRANCH"; do
+  "major-branch:$MAJOR_BRANCH" \
+  "run-publish-hooks:$RUN_PUBLISH_HOOKS" \
+  "upload-release-assets:$UPLOAD_RELEASE_ASSETS"; do
   require_optional_bool "${pair%%:*}" "${pair#*:}"
 done
+
+if [[ "$USE_CONFIG" == 'false' && -n "$CONFIG" ]]; then
+  fail 'config cannot be set when use-config is false'
+fi
+if [[ "$RUN_PUBLISH_HOOKS" == 'false' && ( -n "$PRE_PUBLISH" || -n "$POST_PUBLISH" ) ]]; then
+  fail 'pre-publish and post-publish cannot be set when run-publish-hooks is false'
+fi
+if [[ "$UPLOAD_RELEASE_ASSETS" == 'false' && ( -n "$RELEASE_ASSETS" || -n "$RELEASE_ASSETS_DIR" ) ]]; then
+  fail 'release-assets and release-assets-dir cannot be set when upload-release-assets is false'
+fi
 
 if [[ "$PUBLISH" == 'false' ]]; then
   [[ "$PUBLISH_DRY_RUN" == 'false' ]] || fail 'publish-dry-run requires publish to be true'
@@ -193,8 +209,10 @@ if [[ "$PUBLISH" == 'false' ]]; then
   [[ -z "$MAJOR_BRANCH" ]] || fail 'major-branch requires publish to be true'
   [[ -z "$PRE_PUBLISH" ]] || fail 'pre-publish requires publish to be true'
   [[ -z "$POST_PUBLISH" ]] || fail 'post-publish requires publish to be true'
+  [[ -z "$RUN_PUBLISH_HOOKS" ]] || fail 'run-publish-hooks requires publish to be true'
   [[ -z "$RELEASE_ASSETS" ]] || fail 'release-assets requires publish to be true'
   [[ -z "$RELEASE_ASSETS_DIR" ]] || fail 'release-assets-dir requires publish to be true'
+  [[ -z "$UPLOAD_RELEASE_ASSETS" ]] || fail 'upload-release-assets requires publish to be true'
 fi
 
 validate_relative_path 'workdir' "$WORKDIR"
@@ -268,7 +286,11 @@ if [[ "$PUBLISH" == 'true' ]]; then
 fi
 
 VERSION_ARGS=()
-[[ -z "$CONFIG" ]] || VERSION_ARGS+=(-config "$CONFIG")
+if [[ "$USE_CONFIG" == 'false' ]]; then
+  VERSION_ARGS+=(-config=)
+elif [[ -n "$CONFIG" ]]; then
+  VERSION_ARGS+=(-config "$CONFIG")
+fi
 [[ -z "$VERSION_FILE" ]] || VERSION_ARGS+=(-version-file "$VERSION_FILE")
 append_version_paths 'files entry' '-file' "$FILES"
 append_version_paths 'bump-files entry' '-bump-file' "$BUMP_FILES"
@@ -327,7 +349,11 @@ if [[ "$PUBLISH" == 'false' ]]; then
 fi
 
 PUBLISH_ARGS=(publish)
-[[ -z "$CONFIG" ]] || PUBLISH_ARGS+=(-config "$CONFIG")
+if [[ "$USE_CONFIG" == 'false' ]]; then
+  PUBLISH_ARGS+=(-config=)
+elif [[ -n "$CONFIG" ]]; then
+  PUBLISH_ARGS+=(-config "$CONFIG")
+fi
 [[ -z "$VERSION_FILE" ]] || PUBLISH_ARGS+=(-version-file "$VERSION_FILE")
 [[ -z "$REMOTE" ]] || PUBLISH_ARGS+=(-remote "$REMOTE")
 [[ -z "$PROXY" ]] || PUBLISH_ARGS+=(-proxy "$PROXY")
@@ -344,10 +370,18 @@ elif [[ "$SEED_PROXY" == 'true' ]]; then
   PUBLISH_ARGS+=(-no-proxy=false)
 fi
 [[ -z "$MAJOR_BRANCH" ]] || PUBLISH_ARGS+=("-major-branch=$MAJOR_BRANCH")
-[[ -z "$PRE_PUBLISH" ]] || PUBLISH_ARGS+=(-pre-publish "$PRE_PUBLISH")
-[[ -z "$POST_PUBLISH" ]] || PUBLISH_ARGS+=(-post-publish "$POST_PUBLISH")
-append_publish_paths 'release-assets entry' '-release-asset' "$RELEASE_ASSETS"
-[[ -z "$RELEASE_ASSETS_DIR" ]] || PUBLISH_ARGS+=(-release-assets-dir "$RELEASE_ASSETS_DIR")
+if [[ "$RUN_PUBLISH_HOOKS" == 'false' ]]; then
+  PUBLISH_ARGS+=(-pre-publish= -post-publish=)
+else
+  [[ -z "$PRE_PUBLISH" ]] || PUBLISH_ARGS+=(-pre-publish "$PRE_PUBLISH")
+  [[ -z "$POST_PUBLISH" ]] || PUBLISH_ARGS+=(-post-publish "$POST_PUBLISH")
+fi
+if [[ "$UPLOAD_RELEASE_ASSETS" == 'false' ]]; then
+  PUBLISH_ARGS+=(-release-asset= -release-assets-dir=)
+else
+  append_publish_paths 'release-assets entry' '-release-asset' "$RELEASE_ASSETS"
+  [[ -z "$RELEASE_ASSETS_DIR" ]] || PUBLISH_ARGS+=(-release-assets-dir "$RELEASE_ASSETS_DIR")
+fi
 
 printf 'go-bump: delegating publication to goversion publish\n'
 FAILURE_PHASE='publication'

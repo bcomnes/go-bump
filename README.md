@@ -151,6 +151,7 @@ Leaving them unset lets `goversion` load repository defaults from `.config/gover
 | `new-version` | none | Explicit version without a leading `v`, such as `0.1.0`, required for `custom` or when `version-type` is omitted |
 | `workdir` | `.` | Repository-relative directory containing the selected module's `go.mod` and pinned `goversion` tool |
 | `config` | auto | Optional `goversion` JSON config file relative to `workdir`, passed as `-config` |
+| `use-config` | `true` | Optional `true` or `false`; set to `false` to pass `-config=""` and ignore repository config files |
 | `version-file` | config / `./version.go` | Version file relative to `workdir`, passed as `-version-file` when set |
 | `files` | config | Newline-delimited paths relative to `workdir`, passed as repeated `goversion -file` flags |
 | `bump-files` | config | Newline-delimited paths relative to `workdir`, passed as repeated `goversion -bump-file` flags |
@@ -174,10 +175,13 @@ Cross-major explicit and prerelease transitions are rejected unless the literal 
 | `major-branch` | config / `false` | Optional `true` or `false` forwarded as `-major-branch` to maintain the moving `vN` branch |
 | `pre-publish` | config | Trusted shell command forwarded to `goversion publish -pre-publish` |
 | `post-publish` | config | Trusted shell command forwarded to `goversion publish -post-publish` |
+| `run-publish-hooks` | config / `true` | Optional `true` or `false`; set to `false` to clear configured `pre-publish` and `post-publish` hooks in CI |
 | `release-assets` | config | Newline-delimited paths or globs relative to `workdir`, passed as repeated `-release-asset` flags |
 | `release-assets-dir` | config | Directory relative to `workdir`, passed to `goversion publish -release-assets-dir` |
+| `upload-release-assets` | config / `true` | Optional `true` or `false`; set to `false` to clear configured `release-asset` and `release-assets-dir` defaults in CI |
 
 Set `seed-proxy: false` (or `"publish": {"noProxy": true}` in `.config/goversion.json`) for private modules or releases that must not contact a module proxy.
+For projects that build and upload multi-OS binaries in a separate CI matrix job while keeping local build hooks and asset uploads in `.config/goversion.json`, set `run-publish-hooks: false` and `upload-release-assets: false` (or `use-config: false`) in the `go-bump` workflow step.
 Publication-only inputs require `publish: true`.
 
 Publication is resumable.

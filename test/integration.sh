@@ -6,9 +6,9 @@ SCRIPT=$ROOT/scripts/go-bump.sh
 
 # The suite may run inside go-bump's pre-publish hook, where action inputs are
 # exported in the parent environment. Each test supplies its own configuration.
-unset VERSION_TYPE NEW_VERSION WORKDIR CONFIG VERSION_FILE FILES BUMP_FILES POST_BUMP SKIP_DOCS
+unset VERSION_TYPE NEW_VERSION WORKDIR CONFIG USE_CONFIG VERSION_FILE FILES BUMP_FILES POST_BUMP SKIP_DOCS
 unset PUBLISH PUBLISH_DRY_RUN REMOTE PROXY PUBLISH_TIMEOUT CREATE_RELEASE SEED_PROXY MAJOR_BRANCH
-unset GIT_USERNAME GIT_EMAIL PRE_PUBLISH POST_PUBLISH RELEASE_ASSETS RELEASE_ASSETS_DIR
+unset GIT_USERNAME GIT_EMAIL PRE_PUBLISH POST_PUBLISH RUN_PUBLISH_HOOKS RELEASE_ASSETS RELEASE_ASSETS_DIR UPLOAD_RELEASE_ASSETS
 unset GH_TOKEN GITHUB_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 
 TMP=$(mktemp -d)
@@ -245,11 +245,14 @@ printf 'test: invalid inputs fail before mutation\n'
 repo=$(new_repo invalid-input)
 assert_failure_unchanged "$repo" 'publish must be true or false' PUBLISH=maybe
 for case in \
+  'USE_CONFIG=maybe:use-config must be true or false' \
   'SKIP_DOCS=yes:skip-docs must be true or false' \
   'PUBLISH_DRY_RUN=yes:publish-dry-run must be true or false' \
   'CREATE_RELEASE=1:create-release must be true or false' \
   'SEED_PROXY=TRUE:seed-proxy must be true or false' \
   'MAJOR_BRANCH=on:major-branch must be true or false' \
+  'RUN_PUBLISH_HOOKS=nah:run-publish-hooks must be true or false' \
+  'UPLOAD_RELEASE_ASSETS=nah:upload-release-assets must be true or false' \
   'PUBLISH_DRY_RUN=true:publish-dry-run requires publish to be true' \
   'REMOTE=upstream:remote cannot be customized when publish is false' \
   'PROXY=example.invalid:proxy cannot be customized when publish is false' \
@@ -259,8 +262,10 @@ for case in \
   'MAJOR_BRANCH=true:major-branch requires publish to be true' \
   'PRE_PUBLISH=true:pre-publish requires publish to be true' \
   'POST_PUBLISH=true:post-publish requires publish to be true' \
+  'RUN_PUBLISH_HOOKS=false:run-publish-hooks requires publish to be true' \
   'RELEASE_ASSETS=dist/*.tar.gz:release-assets requires publish to be true' \
-  'RELEASE_ASSETS_DIR=dist:release-assets-dir requires publish to be true'; do
+  'RELEASE_ASSETS_DIR=dist:release-assets-dir requires publish to be true' \
+  'UPLOAD_RELEASE_ASSETS=false:upload-release-assets requires publish to be true'; do
   assignment=${case%%:*}
   expected=${case#*:}
   name=${assignment%%=*}
@@ -530,9 +535,26 @@ assert_contains "$TMP/dotconfig-defaults-output" 'major-branch=v0'
 [[ "$(git --git-dir="$remote" rev-parse refs/heads/v0)" == "$(git -C "$repo" rev-parse HEAD)" ]]
 
 rm "$repo/pre-from-config.txt"
-run_action "$repo" PUBLISH=true MAJOR_BRANCH=false
+run_action "$repo" PUBLISH=true MAJOR_BRANCH=false RUN_PUBLISH_HOOKS=false UPLOAD_RELEASE_ASSETS=false
 assert_contains "$TMP/dotconfig-defaults-output" 'new-version=0.1.2'
 assert_contains "$TMP/dotconfig-defaults-output" 'major-branch='
+[[ ! -e "$repo/pre-from-config.txt" ]]
 [[ "$(git --git-dir="$remote" rev-parse refs/heads/v0)" != "$(git -C "$repo" rev-parse HEAD)" ]]
+
+printf 'test: use-config=false bypasses .config/goversion.json\n'
+repo=$(new_repo bypass-config)
+mkdir -p "$repo/.config"
+cat > "$repo/.config/goversion.json" <<'JSON'
+{
+  "versionFile": "nonexistent/version.go"
+}
+JSON
+git -C "$repo" add .config/goversion.json
+git -C "$repo" -c user.name=test -c user.email=test@example.com commit -m 'add broken config' >/dev/null
+run_action "$repo" USE_CONFIG=false
+assert_contains "$TMP/bypass-config-output" 'new-version=0.1.1'
+assert_failure_unchanged "$repo" 'config cannot be set when use-config is false' USE_CONFIG=false CONFIG=.config/goversion.json
+assert_failure_unchanged "$repo" 'pre-publish and post-publish cannot be set when run-publish-hooks is false' PUBLISH=true RUN_PUBLISH_HOOKS=false PRE_PUBLISH='true'
+assert_failure_unchanged "$repo" 'release-assets and release-assets-dir cannot be set when upload-release-assets is false' PUBLISH=true UPLOAD_RELEASE_ASSETS=false RELEASE_ASSETS_DIR=dist
 
 printf 'all integration tests passed\n'

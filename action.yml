@@ -18,6 +18,9 @@ inputs:
   config:
     description: Optional goversion JSON config file relative to workdir. Defaults to goversion auto-discovery (.config/goversion.json, goversion.json, .goversion.json).
     required: false
+  use-config:
+    description: Optional boolean (true or false). Set to false to pass -config="" and ignore repository config files.
+    required: false
   version-file:
     description: Optional goversion version file relative to workdir, overriding repository config.
     required: false
@@ -65,11 +68,17 @@ inputs:
   post-publish:
     description: Optional trusted shell command passed to goversion publish -post-publish, overriding repository config.
     required: false
+  run-publish-hooks:
+    description: Optional boolean (true or false). Set to false to clear configured pre-publish and post-publish hooks in CI.
+    required: false
   release-assets:
     description: Newline-delimited file paths or globs relative to workdir passed as repeated goversion publish -release-asset flags, overriding repository config.
     required: false
   release-assets-dir:
     description: Optional directory relative to workdir passed to goversion publish -release-assets-dir, overriding repository config.
+    required: false
+  upload-release-assets:
+    description: Optional boolean (true or false). Set to false to clear configured release-asset and release-assets-dir defaults in CI.
     required: false
   git-username:
     description: Name for the local version commit. Defaults to github.actor.
@@ -118,6 +127,7 @@ runs:
         NEW_VERSION: ${{ inputs.new-version }}
         WORKDIR: ${{ inputs.workdir }}
         CONFIG: ${{ inputs.config }}
+        USE_CONFIG: ${{ inputs.use-config }}
         VERSION_FILE: ${{ inputs.version-file }}
         FILES: ${{ inputs.files }}
         BUMP_FILES: ${{ inputs.bump-files }}
@@ -133,8 +143,10 @@ runs:
         MAJOR_BRANCH: ${{ inputs.major-branch }}
         PRE_PUBLISH: ${{ inputs.pre-publish }}
         POST_PUBLISH: ${{ inputs.post-publish }}
+        RUN_PUBLISH_HOOKS: ${{ inputs.run-publish-hooks }}
         RELEASE_ASSETS: ${{ inputs.release-assets }}
         RELEASE_ASSETS_DIR: ${{ inputs.release-assets-dir }}
+        UPLOAD_RELEASE_ASSETS: ${{ inputs.upload-release-assets }}
         GIT_USERNAME: ${{ inputs.git-username }}
         GIT_EMAIL: ${{ inputs.git-email }}
         GH_TOKEN: ${{ inputs.github-token || github.token }}
