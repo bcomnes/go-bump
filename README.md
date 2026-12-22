@@ -138,6 +138,128 @@ Do not provide a `v`-prefixed Git tag such as `v0.1.0` or `tools/widget/v0.1.0`.
 `goversion` derives the canonical tag from the unprefixed version: `0.1.0` becomes `v0.1.0` for a root module or `tools/widget/v0.1.0` for the nested module above.
 Use a repository-controlled command only; hook inputs execute trusted shell code.
 
+## Publishing release binaries
+
+With `goversion` v2.6.0 or newer and `go-bump` v0.1.3 or newer, use `.config/goversion.json` to define your local binary release pipeline.
+Choose the CI pattern based on whether one runner has the toolchains to build all your targets.
+
+```json
+{
+  "publish": {
+    "timeout": "15m",
+    "prePublish": "./scripts/pre-publish-release.sh",
+    "releaseAssetsDir": "dist"
+  }
+}
+```
+
+In this example, the repository-owned script builds and packages the binaries into `dist/` before `goversion publish` uploads them to the GitHub Release.
+Keep generated archives out of Git (for example, by ignoring `dist/`).
+
+### Single runner: share the local build and upload pipeline
+
+Use this pattern when one runner can build all targets, such as `ubuntu-latest` for pure-Go cross-compilation with `CGO_ENABLED=0`.
+A macOS runner can also build native Darwin CGO targets and cross-compile pure-Go Linux targets, provided the build script supports that combination.
+In the [example workflow](#example-workflow), choose that runner and replace the `go-bump` step with the one below, omitting the example's `pre-publish` override so CI inherits the build hook and asset directory from the same config as local publication.
+Keep validation in the build hook if it must run against the exact release commit.
+
+```yaml
+- id: bump
+  uses: bcomnes/go-bump@v0
+  with:
+    version-type: ${{ inputs.version-type }}
+    new-version: ${{ inputs.new-version }}
+    github-token: ${{ github.token }}
+```
+
+### Multiple runners: publish first, then build and attach binaries
+
+Use this pattern when targets require toolchains on different hosts, such as native Linux, macOS, and Windows CGO builds.
+Keep the local config above, but set both `run-publish-hooks: 'false'` and `upload-release-assets: 'false'` in the CI release step.
+The first clears the configured pre- and post-publish hooks so the release runner does not attempt the local build; the second clears inherited asset paths so publication does not look for a missing `dist/`.
+The release job still creates the GitHub Release and publishes the module.
+Do not disable GitHub Release creation in this job.
+
+If the release runner needs a lighter pre-publish check, use `pre-publish: go test ./...` **instead of** `run-publish-hooks: 'false'` and keep `upload-release-assets: 'false'`.
+A `pre-publish` override does not clear a configured `postPublish` hook, so use this alternative only if the configured post-hook can still run on the release runner (or no post-hook is configured).
+
+Replace the `jobs:` block in the [example workflow](#example-workflow) with the following.
+The matrix uses a repository-owned `scripts/build-release-archive.sh` that builds for the current runner and writes the archive to the supplied `ASSET_PATH`; adapt the script and filenames to your project.
+The tag is forwarded unchanged so nested-module tags work too.
+
+```yaml
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.bump.outputs.release-tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - id: bump
+        uses: bcomnes/go-bump@v0
+        with:
+          version-type: ${{ inputs.version-type }}
+          new-version: ${{ inputs.new-version }}
+          github-token: ${{ github.token }}
+          create-release: 'true'
+          run-publish-hooks: 'false'
+          upload-release-assets: 'false'
+
+  publish-binaries:
+    needs: release
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            asset: widget-linux.tar.gz
+          - runner: macos-latest
+            asset: widget-macos.tar.gz
+          - runner: windows-latest
+            asset: widget-windows.zip
+    runs-on: ${{ matrix.runner }}
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.tag }}
+      ASSET_PATH: dist/${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.release.outputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build and package the tagged source
+        shell: bash
+        run: bash ./scripts/build-release-archive.sh
+
+      - name: Attach the archive to the existing release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber
+```
+
+The matrix uploads assets to an existing release; it does not run `goversion publish` from its detached tag checkout.
+Use distinct asset names per matrix entry so `--clobber` replaces only that target's archive on retry.
+If the binary jobs live in a reusable workflow, pass the same tag as a workflow input.
+Avoid also starting the binary workflow on tag pushes if contributors use local `goversion publish` to upload binaries, or local and CI uploads can race to overwrite the same assets.
+
 ## Inputs
 
 Optional inputs without a `go-bump` default are forwarded to `goversion` only when explicitly set.
@@ -181,7 +303,7 @@ Cross-major explicit and prerelease transitions are rejected unless the literal 
 | `upload-release-assets` | config / `true` | Optional `true` or `false`; set to `false` to clear configured `release-asset` and `release-assets-dir` defaults in CI |
 
 Set `seed-proxy: false` (or `"publish": {"noProxy": true}` in `.config/goversion.json`) for private modules or releases that must not contact a module proxy.
-For projects that build and upload multi-OS binaries in a separate CI matrix job while keeping local build hooks and asset uploads in `.config/goversion.json`, set `run-publish-hooks: false` and `upload-release-assets: false` (or `use-config: false`) in the `go-bump` workflow step.
+See [Publishing release binaries](#publishing-release-binaries) for how to combine hook and asset settings in single-runner and matrix workflows.
 Publication-only inputs require `publish: true`.
 
 Publication is resumable.
