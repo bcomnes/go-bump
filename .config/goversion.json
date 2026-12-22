@@ -1,0 +1,7 @@
+{
+  "publish": {
+    "noProxy": true,
+    "majorBranch": true,
+    "prePublish": "make all"
+  }
+}
