@@ -325,7 +325,7 @@ BUMP_OUTPUT=$(run_goversion_without_tokens ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}
 printf '%s\n' "$BUMP_OUTPUT"
 FAILURE_PHASE='local-verification'
 
-ACTUAL_VERSION=$(sed -nE 's/^New Version:[[:space:]]+//p' <<< "$BUMP_OUTPUT" | sed -n '1p')
+ACTUAL_VERSION=$(sed -nE 's/^New Version:[[:space:]]+//p' <<< "$BUMP_OUTPUT" | tail -n 1)
 [[ "$ACTUAL_VERSION" == "$TARGET_VERSION" ]] || fail "version mismatch after goversion: expected $TARGET_VERSION, got $ACTUAL_VERSION"
 RELEASE_TAG=$TARGET_TAG
 RELEASE_COMMIT=$(git rev-parse HEAD)
@@ -395,14 +395,22 @@ case "$REMOTE_URL" in
       run_goversion "${PUBLISH_ARGS[@]}" | tee "$PUBLISH_OUT_FILE"
     ;;
   git@*|ssh://*)
-    printf 'go-bump: using existing SSH credentials for %s; github-token authenticates gh only\n' "${REMOTE:-origin}" >&2
-    GH_TOKEN="$GH_TOKEN" run_goversion "${PUBLISH_ARGS[@]}" | tee "$PUBLISH_OUT_FILE"
+    if [[ -z "$REMOTE" && "$USE_CONFIG" != 'false' && -n "$GH_TOKEN" ]] && git remote -v | grep -Eq 'https://([^/]*\.)?github\.com/'; then
+      GH_TOKEN="$GH_TOKEN" \
+        GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0='credential.helper' \
+        GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo password=$GH_TOKEN; }; f' \
+        run_goversion "${PUBLISH_ARGS[@]}" | tee "$PUBLISH_OUT_FILE"
+    else
+      printf 'go-bump: using existing SSH credentials for %s; github-token authenticates gh only\n' "${REMOTE:-origin}" >&2
+      GH_TOKEN="$GH_TOKEN" run_goversion "${PUBLISH_ARGS[@]}" | tee "$PUBLISH_OUT_FILE"
+    fi
     ;;
   '')
     if [[ -n "$GH_TOKEN" ]] && git remote -v | grep -Eq 'https://([^/]*\.)?github\.com/'; then
       GH_TOKEN="$GH_TOKEN" \
         GIT_CONFIG_COUNT=1 \
-        GIT_CONFIG_KEY_0='credential.https://github.com.helper' \
+        GIT_CONFIG_KEY_0='credential.helper' \
         GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo password=$GH_TOKEN; }; f' \
         run_goversion "${PUBLISH_ARGS[@]}" | tee "$PUBLISH_OUT_FILE"
     else
@@ -420,7 +428,7 @@ else
   write_output published true
 fi
 
-MAJOR_LINE=$(sed -nE 's/^Major:[[:space:]]+//p' "$PUBLISH_OUT_FILE" | sed -n '1p')
+MAJOR_LINE=$(sed -nE 's/^Major:[[:space:]]+//p' "$PUBLISH_OUT_FILE" | tail -n 1)
 if [[ -n "$MAJOR_LINE" && "$MAJOR_LINE" != 'skipped' ]]; then
   MAJOR_REF=$(sed -nE 's/^(would publish |published )?(v[0-9]+)( already current)?$/\2/p' <<< "$MAJOR_LINE")
   [[ -z "$MAJOR_REF" ]] || write_output major-branch "$MAJOR_REF"
