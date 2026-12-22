@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 readonly GOVERSION_TOOL='github.com/bcomnes/goversion/v2'
-readonly REQUIRED_GOVERSION='2.4.1'
+readonly REQUIRED_GOVERSION='2.6.0'
 
 fail() {
   printf 'go-bump: %s\n' "$*" >&2
@@ -15,6 +15,11 @@ is_bool() {
 
 require_bool() {
   is_bool "$2" || fail "$1 must be true or false, got: $2"
+}
+
+require_optional_bool() {
+  [[ -z "$2" ]] && return
+  require_bool "$1" "$2"
 }
 
 version_at_least() {
@@ -41,7 +46,7 @@ validate_relative_path() {
   [[ "$path" != *$'\n'* && "$path" != *$'\r'* ]] || fail "$label must not contain a newline"
 }
 
-append_paths() {
+append_version_paths() {
   local label=$1
   local flag=$2
   local values=$3
@@ -54,12 +59,17 @@ append_paths() {
   done <<< "$values"
 }
 
-read_version() {
-  local file=$1
-  local version
-  version=$(sed -nE 's/.*Version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$file" | sed -n '1p')
-  [[ -n "$version" ]] || fail "could not read Version from $file"
-  printf '%s\n' "$version"
+append_publish_paths() {
+  local label=$1
+  local flag=$2
+  local values=$3
+  local path
+
+  while IFS= read -r path || [[ -n "$path" ]]; do
+    [[ -z "$path" ]] && continue
+    validate_relative_path "$label" "$path"
+    PUBLISH_ARGS+=("$flag" "$path")
+  done <<< "$values"
 }
 
 major_of() {
@@ -83,14 +93,6 @@ write_output() {
   fi
 }
 
-run_hook() {
-  local label=$1
-  local command=$2
-  [[ -z "$command" ]] && return
-  printf 'go-bump: running %s\n' "$label"
-  env -u GH_TOKEN -u GITHUB_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -c "$command"
-}
-
 run_goversion() {
   (cd -- "$MODULE_ROOT" && go tool "$GOVERSION_TOOL" "$@")
 }
@@ -103,6 +105,12 @@ FAILURE_PHASE='preflight'
 TARGET_VERSION=''
 RELEASE_TAG=''
 PUBLISH_ARGS=()
+PUBLISH_OUT_FILE=''
+
+cleanup() {
+  [[ -z "$PUBLISH_OUT_FILE" ]] || rm -f "$PUBLISH_OUT_FILE"
+}
+trap cleanup EXIT
 
 report_failure() {
   local status=$?
@@ -139,48 +147,69 @@ report_failure() {
 VERSION_TYPE=${VERSION_TYPE:-}
 NEW_VERSION=${NEW_VERSION:-}
 WORKDIR=${WORKDIR:-.}
-VERSION_FILE=${VERSION_FILE:-./version.go}
+CONFIG=${CONFIG:-}
+VERSION_FILE=${VERSION_FILE:-}
 FILES=${FILES:-}
 BUMP_FILES=${BUMP_FILES:-}
 POST_BUMP=${POST_BUMP:-}
+SKIP_DOCS=${SKIP_DOCS:-}
 PUBLISH=${PUBLISH:-true}
 PUBLISH_DRY_RUN=${PUBLISH_DRY_RUN:-false}
-REMOTE=${REMOTE:-origin}
-PROXY=${PROXY:-https://proxy.golang.org}
-PUBLISH_TIMEOUT=${PUBLISH_TIMEOUT:-2m}
-CREATE_RELEASE=${CREATE_RELEASE:-true}
-SEED_PROXY=${SEED_PROXY:-true}
-MAJOR_BRANCH=${MAJOR_BRANCH:-false}
-GIT_USERNAME=${GIT_USERNAME:-${GITHUB_ACTOR:-github-actions}}
-GIT_EMAIL=${GIT_EMAIL:-${GITHUB_ACTOR:-github-actions}@users.noreply.github.com}
+REMOTE=${REMOTE:-}
+PROXY=${PROXY:-}
+PUBLISH_TIMEOUT=${PUBLISH_TIMEOUT:-}
+CREATE_RELEASE=${CREATE_RELEASE:-}
+SEED_PROXY=${SEED_PROXY:-}
+MAJOR_BRANCH=${MAJOR_BRANCH:-}
 PRE_PUBLISH=${PRE_PUBLISH:-}
 POST_PUBLISH=${POST_PUBLISH:-}
+RELEASE_ASSETS=${RELEASE_ASSETS:-}
+RELEASE_ASSETS_DIR=${RELEASE_ASSETS_DIR:-}
+GIT_USERNAME=${GIT_USERNAME:-${GITHUB_ACTOR:-github-actions}}
+GIT_EMAIL=${GIT_EMAIL:-${GITHUB_ACTOR:-github-actions}@users.noreply.github.com}
 GH_TOKEN=${GH_TOKEN:-${GITHUB_TOKEN:-}}
 
 for pair in \
   "publish:$PUBLISH" \
-  "publish-dry-run:$PUBLISH_DRY_RUN" \
+  "publish-dry-run:$PUBLISH_DRY_RUN"; do
+  require_bool "${pair%%:*}" "${pair#*:}"
+done
+
+for pair in \
+  "skip-docs:$SKIP_DOCS" \
   "create-release:$CREATE_RELEASE" \
   "seed-proxy:$SEED_PROXY" \
   "major-branch:$MAJOR_BRANCH"; do
-  require_bool "${pair%%:*}" "${pair#*:}"
+  require_optional_bool "${pair%%:*}" "${pair#*:}"
 done
 
 if [[ "$PUBLISH" == 'false' ]]; then
   [[ "$PUBLISH_DRY_RUN" == 'false' ]] || fail 'publish-dry-run requires publish to be true'
-  [[ "$REMOTE" == 'origin' ]] || fail 'remote cannot be customized when publish is false'
-  [[ "$PROXY" == 'https://proxy.golang.org' ]] || fail 'proxy cannot be customized when publish is false'
-  [[ "$PUBLISH_TIMEOUT" == '2m' ]] || fail 'publish-timeout cannot be customized when publish is false'
-  [[ "$CREATE_RELEASE" == 'true' ]] || fail 'create-release cannot be false when publish is false'
-  [[ "$SEED_PROXY" == 'true' ]] || fail 'seed-proxy cannot be false when publish is false'
-  [[ "$MAJOR_BRANCH" == 'false' ]] || fail 'major-branch requires publish to be true'
+  [[ -z "$REMOTE" ]] || fail 'remote cannot be customized when publish is false'
+  [[ -z "$PROXY" ]] || fail 'proxy cannot be customized when publish is false'
+  [[ -z "$PUBLISH_TIMEOUT" ]] || fail 'publish-timeout cannot be customized when publish is false'
+  [[ -z "$CREATE_RELEASE" ]] || fail 'create-release cannot be customized when publish is false'
+  [[ -z "$SEED_PROXY" ]] || fail 'seed-proxy cannot be customized when publish is false'
+  [[ -z "$MAJOR_BRANCH" ]] || fail 'major-branch requires publish to be true'
+  [[ -z "$PRE_PUBLISH" ]] || fail 'pre-publish requires publish to be true'
+  [[ -z "$POST_PUBLISH" ]] || fail 'post-publish requires publish to be true'
+  [[ -z "$RELEASE_ASSETS" ]] || fail 'release-assets requires publish to be true'
+  [[ -z "$RELEASE_ASSETS_DIR" ]] || fail 'release-assets-dir requires publish to be true'
 fi
 
 validate_relative_path 'workdir' "$WORKDIR"
-validate_relative_path 'version-file' "$VERSION_FILE"
-[[ -n "$REMOTE" && "$REMOTE" != -* && "$REMOTE" != *$'\n'* && "$REMOTE" != *$'\r'* ]] || fail 'remote must be a nonempty Git remote name without line breaks'
-[[ -n "$PROXY" && "$PROXY" != *$'\n'* && "$PROXY" != *$'\r'* ]] || fail 'proxy must be nonempty and contain no line breaks'
-[[ "$PUBLISH_TIMEOUT" == '0' || "$PUBLISH_TIMEOUT" =~ ^-?[0-9]+(ns|us|µs|ms|s|m|h)([0-9]+(ns|us|µs|ms|s|m|h))*$ ]] || fail "publish-timeout is not a Go duration: $PUBLISH_TIMEOUT"
+[[ -z "$CONFIG" ]] || validate_relative_path 'config' "$CONFIG"
+[[ -z "$VERSION_FILE" ]] || validate_relative_path 'version-file' "$VERSION_FILE"
+[[ -z "$RELEASE_ASSETS_DIR" ]] || validate_relative_path 'release-assets-dir' "$RELEASE_ASSETS_DIR"
+if [[ -n "$REMOTE" ]]; then
+  [[ "$REMOTE" != -* && "$REMOTE" != *$'\n'* && "$REMOTE" != *$'\r'* ]] || fail 'remote must be a nonempty Git remote name without line breaks'
+fi
+if [[ -n "$PROXY" ]]; then
+  [[ "$PROXY" != *$'\n'* && "$PROXY" != *$'\r'* ]] || fail 'proxy must be nonempty and contain no line breaks'
+fi
+if [[ -n "$PUBLISH_TIMEOUT" ]]; then
+  [[ "$PUBLISH_TIMEOUT" == '0' || "$PUBLISH_TIMEOUT" =~ ^-?[0-9]+(ns|us|µs|ms|s|m|h)([0-9]+(ns|us|µs|ms|s|m|h))*$ ]] || fail "publish-timeout is not a Go duration: $PUBLISH_TIMEOUT"
+fi
 
 case "$VERSION_TYPE" in
   major|minor|patch|premajor|preminor|prepatch|prerelease)
@@ -213,7 +242,7 @@ MODULE_ROOT=$(cd -- "$WORKDIR" >/dev/null && pwd -P)
 [[ "$MODULE_ROOT" == "$REPO_ROOT_PHYSICAL" || "$MODULE_ROOT" == "$REPO_ROOT_PHYSICAL"/* ]] || fail "workdir resolves outside the repository: $WORKDIR"
 [[ -f "$MODULE_ROOT/go.mod" ]] || fail "workdir does not contain go.mod: $WORKDIR"
 BRANCH=$(git symbolic-ref --quiet --short HEAD) || fail 'an attached release branch is required; check out the intended branch explicitly'
-[[ -f "$MODULE_ROOT/$VERSION_FILE" ]] || fail "version file does not exist in workdir: $VERSION_FILE"
+[[ -z "$VERSION_FILE" || -f "$MODULE_ROOT/$VERSION_FILE" ]] || fail "version file does not exist in workdir: $VERSION_FILE"
 
 for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
   [[ ! -e "$(git rev-parse --git-path "$marker")" ]] || fail "Git operation in progress: $marker"
@@ -223,13 +252,14 @@ done
 TOOL_OUTPUT=$(run_goversion -version 2>/dev/null) || fail "goversion is not registered in $WORKDIR/go.mod as a Go tool; run from $WORKDIR: go get -tool $GOVERSION_TOOL@v$REQUIRED_GOVERSION"
 TOOL_VERSION=${TOOL_OUTPUT##* }
 version_at_least "$TOOL_VERSION" "$REQUIRED_GOVERSION" || fail "goversion v$REQUIRED_GOVERSION or newer is required, found $TOOL_VERSION; run from $WORKDIR: go get -tool $GOVERSION_TOOL@v$REQUIRED_GOVERSION"
-if [[ "$MAJOR_BRANCH" == 'true' ]]; then
-  run_goversion publish -help 2>&1 | grep -F -- '-major-branch' >/dev/null || fail "the pinned goversion does not support publish -major-branch; run from $WORKDIR: go get -tool $GOVERSION_TOOL@v$REQUIRED_GOVERSION"
-fi
 
 REMOTE_URL=''
 if [[ "$PUBLISH" == 'true' ]]; then
-  REMOTE_URL=$(git remote get-url "$REMOTE" 2>/dev/null) || fail "Git remote does not exist: $REMOTE"
+  if [[ -n "$REMOTE" ]]; then
+    REMOTE_URL=$(git remote get-url "$REMOTE" 2>/dev/null) || fail "Git remote does not exist: $REMOTE"
+  else
+    REMOTE_URL=$(git remote get-url origin 2>/dev/null || true)
+  fi
   case "$REMOTE_URL" in
     https://*)
       [[ -n "$GH_TOKEN" ]] || fail 'github-token is required for HTTPS publication'
@@ -237,20 +267,24 @@ if [[ "$PUBLISH" == 'true' ]]; then
   esac
 fi
 
-OLD_VERSION=$(read_version "$MODULE_ROOT/$VERSION_FILE")
-VERSION_ARGS=(-version-file "$VERSION_FILE")
-append_paths 'files entry' '-file' "$FILES"
-append_paths 'bump-files entry' '-bump-file' "$BUMP_FILES"
+VERSION_ARGS=()
+[[ -z "$CONFIG" ]] || VERSION_ARGS+=(-config "$CONFIG")
+[[ -z "$VERSION_FILE" ]] || VERSION_ARGS+=(-version-file "$VERSION_FILE")
+append_version_paths 'files entry' '-file' "$FILES"
+append_version_paths 'bump-files entry' '-bump-file' "$BUMP_FILES"
 if [[ -n "$POST_BUMP" ]]; then
   validate_relative_path 'post-bump' "$POST_BUMP"
   [[ -x "$MODULE_ROOT/$POST_BUMP" ]] || fail "post-bump must be executable in workdir: $POST_BUMP"
   VERSION_ARGS+=(-post-bump "$POST_BUMP")
 fi
+[[ -z "$SKIP_DOCS" ]] || VERSION_ARGS+=("-skip-docs=$SKIP_DOCS")
 
 printf 'go-bump: preflighting goversion %s\n' "$VERSION_ARG"
-DRY_OUTPUT=$(run_goversion_without_tokens "${VERSION_ARGS[@]}" -dry "$VERSION_ARG")
+DRY_OUTPUT=$(run_goversion_without_tokens ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} -dry "$VERSION_ARG")
+OLD_VERSION=$(sed -nE 's/^Old Version:[[:space:]]+//p' <<< "$DRY_OUTPUT" | sed -n '1p')
 TARGET_VERSION=$(sed -nE 's/^New Version:[[:space:]]+//p' <<< "$DRY_OUTPUT" | sed -n '1p')
 TARGET_TAG=$(sed -nE 's/^Tag:[[:space:]]+//p' <<< "$DRY_OUTPUT" | sed -n '1p')
+[[ -n "$OLD_VERSION" ]] || fail 'could not determine the current version from goversion dry run'
 [[ -n "$TARGET_VERSION" ]] || fail 'could not determine the target version from goversion dry run'
 [[ -n "$TARGET_TAG" ]] || fail 'could not determine the canonical release tag from goversion dry run'
 
@@ -265,10 +299,11 @@ FAILURE_PHASE='local-version'
 trap report_failure ERR
 git config --local user.name "$GIT_USERNAME"
 git config --local user.email "$GIT_EMAIL"
-run_goversion_without_tokens "${VERSION_ARGS[@]}" "$VERSION_ARG"
+BUMP_OUTPUT=$(run_goversion_without_tokens ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} "$VERSION_ARG")
+printf '%s\n' "$BUMP_OUTPUT"
 FAILURE_PHASE='local-verification'
 
-ACTUAL_VERSION=$(read_version "$MODULE_ROOT/$VERSION_FILE")
+ACTUAL_VERSION=$(sed -nE 's/^New Version:[[:space:]]+//p' <<< "$BUMP_OUTPUT" | sed -n '1p')
 [[ "$ACTUAL_VERSION" == "$TARGET_VERSION" ]] || fail "version mismatch after goversion: expected $TARGET_VERSION, got $ACTUAL_VERSION"
 RELEASE_TAG=$TARGET_TAG
 RELEASE_COMMIT=$(git rev-parse HEAD)
@@ -285,42 +320,63 @@ write_output published false
 write_output publish-dry-run false
 write_output major-branch ''
 
-export GOVERSION_OLD_VERSION=$OLD_VERSION
-export GOVERSION_NEW_VERSION=$ACTUAL_VERSION
-export GO_BUMP_TAG=$RELEASE_TAG
-export GO_BUMP_COMMIT=$RELEASE_COMMIT
-export GO_BUMP_BRANCH=$BRANCH
-FAILURE_PHASE='pre-publish'
-run_hook 'pre-publish hook' "$PRE_PUBLISH"
-
 if [[ "$PUBLISH" == 'false' ]]; then
   trap - ERR
   printf 'go-bump: publication disabled; local release is ready\n'
   exit 0
 fi
 
-PUBLISH_ARGS=(publish -version-file "$VERSION_FILE" -remote "$REMOTE" -proxy "$PROXY" -timeout "$PUBLISH_TIMEOUT")
+PUBLISH_ARGS=(publish)
+[[ -z "$CONFIG" ]] || PUBLISH_ARGS+=(-config "$CONFIG")
+[[ -z "$VERSION_FILE" ]] || PUBLISH_ARGS+=(-version-file "$VERSION_FILE")
+[[ -z "$REMOTE" ]] || PUBLISH_ARGS+=(-remote "$REMOTE")
+[[ -z "$PROXY" ]] || PUBLISH_ARGS+=(-proxy "$PROXY")
+[[ -z "$PUBLISH_TIMEOUT" ]] || PUBLISH_ARGS+=(-timeout "$PUBLISH_TIMEOUT")
 [[ "$PUBLISH_DRY_RUN" == 'true' ]] && PUBLISH_ARGS+=(-dry)
-[[ "$CREATE_RELEASE" == 'false' ]] && PUBLISH_ARGS+=(-no-release)
-[[ "$SEED_PROXY" == 'false' ]] && PUBLISH_ARGS+=(-no-proxy)
-[[ "$MAJOR_BRANCH" == 'true' ]] && PUBLISH_ARGS+=(-major-branch)
+if [[ "$CREATE_RELEASE" == 'false' ]]; then
+  PUBLISH_ARGS+=(-no-release=true)
+elif [[ "$CREATE_RELEASE" == 'true' ]]; then
+  PUBLISH_ARGS+=(-no-release=false)
+fi
+if [[ "$SEED_PROXY" == 'false' ]]; then
+  PUBLISH_ARGS+=(-no-proxy=true)
+elif [[ "$SEED_PROXY" == 'true' ]]; then
+  PUBLISH_ARGS+=(-no-proxy=false)
+fi
+[[ -z "$MAJOR_BRANCH" ]] || PUBLISH_ARGS+=("-major-branch=$MAJOR_BRANCH")
+[[ -z "$PRE_PUBLISH" ]] || PUBLISH_ARGS+=(-pre-publish "$PRE_PUBLISH")
+[[ -z "$POST_PUBLISH" ]] || PUBLISH_ARGS+=(-post-publish "$POST_PUBLISH")
+append_publish_paths 'release-assets entry' '-release-asset' "$RELEASE_ASSETS"
+[[ -z "$RELEASE_ASSETS_DIR" ]] || PUBLISH_ARGS+=(-release-assets-dir "$RELEASE_ASSETS_DIR")
 
 printf 'go-bump: delegating publication to goversion publish\n'
 FAILURE_PHASE='publication'
+PUBLISH_OUT_FILE=$(mktemp)
 case "$REMOTE_URL" in
   https://github.com/*|https://*.github.com/*)
     GH_TOKEN="$GH_TOKEN" \
       GIT_CONFIG_COUNT=1 \
       GIT_CONFIG_KEY_0='credential.helper' \
       GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo password=$GH_TOKEN; }; f' \
-      run_goversion "${PUBLISH_ARGS[@]}"
+      run_goversion "${PUBLISH_ARGS[@]}" | tee "$PUBLISH_OUT_FILE"
     ;;
   git@*|ssh://*)
-    printf 'go-bump: using existing SSH credentials for %s; github-token authenticates gh only\n' "$REMOTE" >&2
-    GH_TOKEN="$GH_TOKEN" run_goversion "${PUBLISH_ARGS[@]}"
+    printf 'go-bump: using existing SSH credentials for %s; github-token authenticates gh only\n' "${REMOTE:-origin}" >&2
+    GH_TOKEN="$GH_TOKEN" run_goversion "${PUBLISH_ARGS[@]}" | tee "$PUBLISH_OUT_FILE"
+    ;;
+  '')
+    if [[ -n "$GH_TOKEN" ]] && git remote -v | grep -Eq 'https://([^/]*\.)?github\.com/'; then
+      GH_TOKEN="$GH_TOKEN" \
+        GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0='credential.https://github.com.helper' \
+        GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo password=$GH_TOKEN; }; f' \
+        run_goversion "${PUBLISH_ARGS[@]}" | tee "$PUBLISH_OUT_FILE"
+    else
+      GH_TOKEN="$GH_TOKEN" run_goversion "${PUBLISH_ARGS[@]}" | tee "$PUBLISH_OUT_FILE"
+    fi
     ;;
   *)
-    GH_TOKEN="$GH_TOKEN" run_goversion "${PUBLISH_ARGS[@]}"
+    GH_TOKEN="$GH_TOKEN" run_goversion "${PUBLISH_ARGS[@]}" | tee "$PUBLISH_OUT_FILE"
     ;;
 esac
 
@@ -330,11 +386,10 @@ else
   write_output published true
 fi
 
-if [[ "$MAJOR_BRANCH" == 'true' ]]; then
-  MAJOR_REF="v$(major_of "$ACTUAL_VERSION")"
-  write_output major-branch "$MAJOR_REF"
+MAJOR_LINE=$(sed -nE 's/^Major:[[:space:]]+//p' "$PUBLISH_OUT_FILE" | sed -n '1p')
+if [[ -n "$MAJOR_LINE" && "$MAJOR_LINE" != 'skipped' ]]; then
+  MAJOR_REF=$(sed -nE 's/^(would publish |published )?(v[0-9]+)( already current)?$/\2/p' <<< "$MAJOR_LINE")
+  [[ -z "$MAJOR_REF" ]] || write_output major-branch "$MAJOR_REF"
 fi
 
-FAILURE_PHASE='post-publish'
-run_hook 'post-publish hook' "$POST_PUBLISH"
 trap - ERR

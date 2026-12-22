@@ -6,9 +6,10 @@ SCRIPT=$ROOT/scripts/go-bump.sh
 
 # The suite may run inside go-bump's pre-publish hook, where action inputs are
 # exported in the parent environment. Each test supplies its own configuration.
-unset VERSION_TYPE NEW_VERSION WORKDIR VERSION_FILE FILES BUMP_FILES POST_BUMP
+unset VERSION_TYPE NEW_VERSION WORKDIR CONFIG VERSION_FILE FILES BUMP_FILES POST_BUMP SKIP_DOCS
 unset PUBLISH PUBLISH_DRY_RUN REMOTE PROXY PUBLISH_TIMEOUT CREATE_RELEASE SEED_PROXY MAJOR_BRANCH
-unset GIT_USERNAME GIT_EMAIL PRE_PUBLISH POST_PUBLISH GH_TOKEN GITHUB_TOKEN
+unset GIT_USERNAME GIT_EMAIL PRE_PUBLISH POST_PUBLISH RELEASE_ASSETS RELEASE_ASSETS_DIR
+unset GH_TOKEN GITHUB_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 
 TMP=$(mktemp -d)
 TMP=$(CDPATH= cd -- "$TMP" && pwd -P)
@@ -122,7 +123,7 @@ run_action "$repo" \
   PUBLISH=true \
   CREATE_RELEASE=false \
   SEED_PROXY=false \
-  PRE_PUBLISH='test -f root-marker.txt && test "$(git describe --exact-match --tags HEAD)" = go/v0.1.1'
+  PRE_PUBLISH='test -f ../root-marker.txt && test "$GOVERSION_TAG" = go/v0.1.1 && test "$GOVERSION_VERSION" = 0.1.1 && test "$GOVERSION_DRY_RUN" = false && test "$(git describe --exact-match --tags HEAD)" = go/v0.1.1'
 assert_contains "$TMP/nested-module-output" 'new-version=0.1.1'
 assert_contains "$TMP/nested-module-output" 'release-tag=go/v0.1.1'
 [[ "$(git -C "$repo" describe --exact-match --tags HEAD)" == 'go/v0.1.1' ]]
@@ -207,8 +208,11 @@ assert_contains "$repo/cmd/main.go" 'github.com/bcomnes/go-bump/v2'
 [[ "$(git -C "$repo" describe --exact-match --tags HEAD)" == 'v2.0.0' ]]
 (cd "$repo" && go test ./...)
 
-printf 'test: hooks validate the candidate without receiving tokens\n'
+printf 'test: post-bump runs without tokens and publish hooks receive GOVERSION env vars\n'
 repo=$(new_repo hooks)
+remote=$TMP/hooks.git
+git init --bare "$remote" >/dev/null
+git -C "$repo" remote add origin "$remote"
 cat > "$repo/post-bump.sh" <<'SH'
 #!/bin/sh
 set -eu
@@ -223,20 +227,25 @@ git -C "$repo" -c user.name=test -c user.email=test@example.com commit -m 'add h
   env \
     VERSION_TYPE=patch \
     POST_BUMP=./post-bump.sh \
-    PUBLISH=false \
+    PUBLISH=true \
+    CREATE_RELEASE=false \
+    SEED_PROXY=false \
     GH_TOKEN=secret-token \
     GITHUB_TOKEN=secret-token \
-    PRE_PUBLISH='test -z "${GH_TOKEN:-}" && test -z "${GITHUB_TOKEN:-}" && test "$(git describe --exact-match --tags HEAD)" = "v0.1.1" && go test ./...' \
+    PRE_PUBLISH='test "$GOVERSION_VERSION" = "0.1.1" && test "$GOVERSION_TAG" = "v0.1.1" && test "$GOVERSION_BRANCH" = "main" && test "$GOVERSION_DRY_RUN" = "false" && printf pre >> hook-order.txt && go test ./...' \
+    POST_PUBLISH='test "$GOVERSION_TAG" = "v0.1.1" && test -n "$GOVERSION_COMMIT" && test -n "$GOVERSION_MODULE_PATH" && printf post >> hook-order.txt' \
     GIT_USERNAME='Release Bot' \
     GIT_EMAIL='release@example.com' \
     GITHUB_OUTPUT="$TMP/hooks-output" \
     "$SCRIPT"
 )
+[[ "$(cat "$repo/hook-order.txt")" == 'prepost' ]]
 
 printf 'test: invalid inputs fail before mutation\n'
 repo=$(new_repo invalid-input)
 assert_failure_unchanged "$repo" 'publish must be true or false' PUBLISH=maybe
 for case in \
+  'SKIP_DOCS=yes:skip-docs must be true or false' \
   'PUBLISH_DRY_RUN=yes:publish-dry-run must be true or false' \
   'CREATE_RELEASE=1:create-release must be true or false' \
   'SEED_PROXY=TRUE:seed-proxy must be true or false' \
@@ -245,9 +254,13 @@ for case in \
   'REMOTE=upstream:remote cannot be customized when publish is false' \
   'PROXY=example.invalid:proxy cannot be customized when publish is false' \
   'PUBLISH_TIMEOUT=1m:publish-timeout cannot be customized when publish is false' \
-  'CREATE_RELEASE=false:create-release cannot be false when publish is false' \
-  'SEED_PROXY=false:seed-proxy cannot be false when publish is false' \
-  'MAJOR_BRANCH=true:major-branch requires publish to be true'; do
+  'CREATE_RELEASE=false:create-release cannot be customized when publish is false' \
+  'SEED_PROXY=false:seed-proxy cannot be customized when publish is false' \
+  'MAJOR_BRANCH=true:major-branch requires publish to be true' \
+  'PRE_PUBLISH=true:pre-publish requires publish to be true' \
+  'POST_PUBLISH=true:post-publish requires publish to be true' \
+  'RELEASE_ASSETS=dist/*.tar.gz:release-assets requires publish to be true' \
+  'RELEASE_ASSETS_DIR=dist:release-assets-dir requires publish to be true'; do
   assignment=${case%%:*}
   expected=${case#*:}
   name=${assignment%%=*}
@@ -289,7 +302,7 @@ sed -i.bak '/^tool github.com\/bcomnes\/goversion\/v2$/d' "$repo/go.mod"
 rm "$repo/go.mod.bak"
 git -C "$repo" add go.mod
 git -C "$repo" -c user.name=test -c user.email=test@example.com commit -m 'remove tool directive' >/dev/null
-assert_failure_unchanged "$repo" 'goversion is not registered in ./go.mod as a Go tool; run from .: go get -tool github.com/bcomnes/goversion/v2@v2.4.1'
+assert_failure_unchanged "$repo" 'goversion is not registered in ./go.mod as a Go tool; run from .: go get -tool github.com/bcomnes/goversion/v2@v2.6.0'
 
 printf 'test: older consumer tool fails with pinned upgrade guidance\n'
 repo=$(new_repo old-tool)
@@ -310,7 +323,7 @@ SH
 chmod +x "$repo/test-bin/go"
 git -C "$repo" add test-bin/go
 git -C "$repo" -c user.name=test -c user.email=test@example.com commit -m 'add test shim' >/dev/null
-assert_failure_unchanged "$repo" 'goversion v2.4.1 or newer is required, found 2.2.0; run from .: go get -tool github.com/bcomnes/goversion/v2@v2.4.1' PATH="$repo/test-bin:$PATH"
+assert_failure_unchanged "$repo" 'goversion v2.6.0 or newer is required, found 2.2.0; run from .: go get -tool github.com/bcomnes/goversion/v2@v2.6.0' PATH="$repo/test-bin:$PATH"
 
 printf 'test: detached head and Git operation states fail before mutation\n'
 repo=$(new_repo detached)
@@ -379,7 +392,7 @@ if run_action "$repo" PUBLISH=true CREATE_RELEASE=false SEED_PROXY=false PRE_PUB
   printf 'failing pre-publish unexpectedly succeeded\n' >&2
   exit 1
 fi
-assert_contains "$TMP/failed-pre-publish-stderr" 'phase: pre-publish'
+assert_contains "$TMP/failed-pre-publish-stderr" 'phase: publication'
 assert_contains "$TMP/failed-pre-publish-stderr" 'expected-tag: v0.1.1'
 assert_contains "$TMP/failed-pre-publish-stderr" 'no commits, tags, or files were rolled back'
 [[ "$(git -C "$repo" describe --exact-match --tags HEAD)" == 'v0.1.1' ]]
@@ -419,7 +432,7 @@ git -C "$repo" remote add origin "$remote"
 assert_contains "$TMP/publish-dry-run-output" 'publish-dry-run=true'
 [[ -z "$(git --git-dir="$remote" show-ref 2>/dev/null || true)" ]]
 
-printf 'test: custom publication mappings and post-publish ordering\n'
+printf 'test: custom publication mappings plan hooks without executing during dry run\n'
 repo=$(new_repo custom-publication)
 remote=$TMP/custom-publication.git
 git init --bare "$remote" >/dev/null
@@ -435,13 +448,17 @@ git -C "$repo" remote add upstream "$remote"
     PUBLISH_TIMEOUT=-1s \
     CREATE_RELEASE=false \
     SEED_PROXY=false \
-    POST_PUBLISH='test -z "${GH_TOKEN:-}" && test -z "${GIT_CONFIG_COUNT:-}" && test "$(git describe --exact-match --tags HEAD)" = v0.1.1' \
+    PRE_PUBLISH='touch pre-ran' \
+    POST_PUBLISH='touch post-ran' \
+    RELEASE_ASSETS='dist/*.tar.gz' \
+    RELEASE_ASSETS_DIR='dist' \
     GIT_USERNAME='Release Bot' \
     GIT_EMAIL='release@example.com' \
     GITHUB_OUTPUT="$TMP/custom-publication-output" \
     "$SCRIPT"
 )
 assert_contains "$TMP/custom-publication-output" 'publish-dry-run=true'
+[[ ! -e "$repo/pre-ran" && ! -e "$repo/post-ran" ]]
 [[ -z "$(git --git-dir="$remote" show-ref 2>/dev/null || true)" ]]
 
 repo=$(new_repo failed-post-publish)
@@ -452,8 +469,7 @@ if run_action "$repo" PUBLISH=true CREATE_RELEASE=false SEED_PROXY=false POST_PU
   printf 'failing post-publish unexpectedly succeeded\n' >&2
   exit 1
 fi
-assert_contains "$TMP/failed-post-publish-stderr" 'phase: post-publish'
-assert_contains "$TMP/failed-post-publish-output" 'published=true'
+assert_contains "$TMP/failed-post-publish-stderr" 'phase: publication'
 [[ "$(git --git-dir="$remote" rev-parse refs/heads/main)" == "$(git -C "$repo" rev-parse HEAD)" ]]
 
 printf 'test: publication delegates moving major action branch maintenance\n'
@@ -480,5 +496,43 @@ for expected in 0.1.1 0.1.2; do
   [[ "$major_commit" == "$release_commit" ]]
 done
 assert_contains "$TMP/major-branch-output" 'major-branch=v0'
+
+printf 'test: .config/goversion.json defaults apply without workflow duplication and allow overrides\n'
+repo=$(new_repo dotconfig-defaults)
+remote=$TMP/dotconfig-defaults.git
+git init --bare "$remote" >/dev/null
+git -C "$repo" remote add upstream "$remote"
+mkdir -p "$repo/.config" "$repo/internal"
+mv "$repo/version.go" "$repo/internal/version.go"
+sed -i.bak 's/^package example$/package internal/' "$repo/internal/version.go"
+rm "$repo/internal/version.go.bak"
+rm "$repo/example.go"
+cat > "$repo/.config/goversion.json" <<'JSON'
+{
+  "versionFile": "internal/version.go",
+  "publish": {
+    "remote": "upstream",
+    "noRelease": true,
+    "noProxy": true,
+    "majorBranch": true,
+    "prePublish": "printf '%s' \"$GOVERSION_TAG\" > pre-from-config.txt"
+  }
+}
+JSON
+git -C "$repo" add .
+git -C "$repo" -c user.name=test -c user.email=test@example.com commit -m 'add .config/goversion.json' >/dev/null
+run_action "$repo" PUBLISH=true
+assert_contains "$TMP/dotconfig-defaults-output" 'old-version=0.1.0'
+assert_contains "$TMP/dotconfig-defaults-output" 'new-version=0.1.1'
+assert_contains "$TMP/dotconfig-defaults-output" 'published=true'
+assert_contains "$TMP/dotconfig-defaults-output" 'major-branch=v0'
+[[ "$(cat "$repo/pre-from-config.txt")" == 'v0.1.1' ]]
+[[ "$(git --git-dir="$remote" rev-parse refs/heads/v0)" == "$(git -C "$repo" rev-parse HEAD)" ]]
+
+rm "$repo/pre-from-config.txt"
+run_action "$repo" PUBLISH=true MAJOR_BRANCH=false
+assert_contains "$TMP/dotconfig-defaults-output" 'new-version=0.1.2'
+assert_contains "$TMP/dotconfig-defaults-output" 'major-branch='
+[[ "$(git --git-dir="$remote" rev-parse refs/heads/v0)" != "$(git -C "$repo" rev-parse HEAD)" ]]
 
 printf 'all integration tests passed\n'

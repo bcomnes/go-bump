@@ -8,18 +8,18 @@
 [action-url]: https://github.com/bcomnes/go-bump/actions/workflows/test.yml
 
 `go-bump` is a GitHub Action wrapper for creating and publishing Go module releases with [`goversion`](https://github.com/bcomnes/goversion).
-`goversion` provides the local-first release workflow and owns version updates, the local release commit and tag, atomic Git publication, GitHub Release creation or reuse, moving major action branches, and Go proxy verification.
-`go-bump` adapts that workflow to GitHub Actions by translating action inputs into consumer-pinned `goversion` commands and supplying input validation, Git identity, credentials, lifecycle hooks, and outputs.
+`goversion` owns the release workflow: version updates, repository configuration (`.config/goversion.json`), the local release commit and tag, publish lifecycle hooks, atomic Git publication, GitHub Release creation and asset uploads, moving major action branches, and Go proxy verification.
+`go-bump` adapts that workflow to GitHub Actions by translating action inputs into consumer-pinned `goversion` overrides and supplying GitHub Actions input validation, Git identity, credentials, and step outputs.
 
 ## Requirements
 
-`go-bump` v1 requires:
+`go-bump` requires:
 
 - One selected root or nested Go module per action invocation.
 - An attached release branch rather than detached `HEAD`.
 - Full Git history and tags.
 - Go with tool dependencies enabled.
-- `goversion v2.4.1` or newer committed as a Go tool dependency in the selected module.
+- `goversion v2.6.0` or newer committed as a Go tool dependency in the selected module.
 - A dedicated version file compatible with `goversion`.
 - `contents: write` when publication is enabled.
 
@@ -31,9 +31,9 @@ Go workspaces are not used for module selection.
 Pin the release tool once and commit the module changes:
 
 ```console
-go get -tool github.com/bcomnes/goversion/v2@v2.4.1
+go get -tool github.com/bcomnes/goversion/v2@v2.6.0
 git add go.mod go.sum
-git commit -m "Add goversion v2.4.1 release tool"
+git commit -m "Add goversion v2.6.0 release tool"
 ```
 
 The equivalent local release flow is:
@@ -44,6 +44,8 @@ go test ./...
 go tool github.com/bcomnes/goversion/v2 publish
 ```
 
+Shared release defaults can live in `.config/goversion.json` (or `goversion.json` / `.goversion.json`) so local runs and `go-bump` workflows stay in sync.
+Any workflow input set in `with:` overrides the corresponding config file value.
 `go-bump` does not install or upgrade `goversion` automatically.
 
 ## Example workflow
@@ -122,8 +124,8 @@ For a module in a subdirectory, register `goversion` in that module's `go.mod`, 
     pre-publish: make release-validation
 ```
 
-The action itself and lifecycle hooks still run from the repository root.
-Version files, additional files, bump files, and `post-bump` are resolved relative to `workdir`.
+The action runs from the repository root and invokes `goversion` inside `workdir`.
+Version files, additional files, bump files, `post-bump`, `pre-publish`, `post-publish`, release assets, and explicit `config` paths are resolved relative to `workdir`.
 For this example, `goversion` creates and publishes a tag such as `tools/widget/v0.1.1`.
 
 For a custom release, select `custom` and provide an unprefixed semantic version:
@@ -138,6 +140,9 @@ Use a repository-controlled command only; hook inputs execute trusted shell code
 
 ## Inputs
 
+Optional inputs without a `go-bump` default are forwarded to `goversion` only when explicitly set.
+Leaving them unset lets `goversion` load repository defaults from `.config/goversion.json` (or `goversion.json` / `.goversion.json`) before falling back to its own built-in defaults.
+
 ### Versioning
 
 | Input | Default | Description |
@@ -145,10 +150,12 @@ Use a repository-controlled command only; hook inputs execute trusted shell code
 | `version-type` | none | `major`, `minor`, `patch`, `premajor`, `preminor`, `prepatch`, `prerelease`, or `custom` |
 | `new-version` | none | Explicit version without a leading `v`, such as `0.1.0`, required for `custom` or when `version-type` is omitted |
 | `workdir` | `.` | Repository-relative directory containing the selected module's `go.mod` and pinned `goversion` tool |
-| `version-file` | `./version.go` | Version file relative to `workdir` |
-| `files` | none | Newline-delimited paths relative to `workdir`, passed as repeated `goversion -file` flags |
-| `bump-files` | none | Newline-delimited paths relative to `workdir`, passed as repeated `goversion -bump-file` flags |
-| `post-bump` | none | Executable relative to `workdir`, passed to `goversion -post-bump` |
+| `config` | auto | Optional `goversion` JSON config file relative to `workdir`, passed as `-config` |
+| `version-file` | config / `./version.go` | Version file relative to `workdir`, passed as `-version-file` when set |
+| `files` | config | Newline-delimited paths relative to `workdir`, passed as repeated `goversion -file` flags |
+| `bump-files` | config | Newline-delimited paths relative to `workdir`, passed as repeated `goversion -bump-file` flags |
+| `post-bump` | config | Executable relative to `workdir`, passed to `goversion -post-bump` |
+| `skip-docs` | config / `false` | Optional `true` or `false` passed to `goversion -skip-docs` |
 
 `from-git` and `dev` are not action release directives.
 Cross-major explicit and prerelease transitions are rejected unless the literal `major` directive can perform the required Go module migration safely.
@@ -158,39 +165,46 @@ Cross-major explicit and prerelease transitions are rejected unless the literal 
 | Input | Default | Description |
 |---|---|---|
 | `publish` | `true` | Run `goversion publish` after creating and validating the local release |
-| `publish-dry-run` | `false` | Run `goversion publish -dry` without changing remote state |
-| `remote` | `origin` | Git remote passed to `goversion publish -remote` |
-| `proxy` | `https://proxy.golang.org` | Proxy passed to `goversion publish -proxy` |
-| `publish-timeout` | `2m` | Per-command timeout passed to `goversion publish -timeout` |
-| `create-release` | `true` | Set to `false` to pass `-no-release` |
-| `seed-proxy` | `true` | Set to `false` to pass `-no-proxy` |
-| `major-branch` | `false` | After publication, update and push the moving major action branch such as `v1` |
+| `publish-dry-run` | `false` | Run `goversion publish -dry` without executing publish hooks or changing remote state |
+| `remote` | config / `origin` | Git remote passed to `goversion publish -remote` when set |
+| `proxy` | config / `https://proxy.golang.org` | Proxy passed to `goversion publish -proxy` when set |
+| `publish-timeout` | config / `2m` | Per-command timeout passed to `goversion publish -timeout` when set |
+| `create-release` | config / `true` | Optional `true` or `false` forwarded as `-no-release=false` or `-no-release=true` |
+| `seed-proxy` | config / `true` | Optional `true` or `false` forwarded as `-no-proxy=false` or `-no-proxy=true` |
+| `major-branch` | config / `false` | Optional `true` or `false` forwarded as `-major-branch` to maintain the moving `vN` branch |
+| `pre-publish` | config | Trusted shell command forwarded to `goversion publish -pre-publish` |
+| `post-publish` | config | Trusted shell command forwarded to `goversion publish -post-publish` |
+| `release-assets` | config | Newline-delimited paths or globs relative to `workdir`, passed as repeated `-release-asset` flags |
+| `release-assets-dir` | config | Directory relative to `workdir`, passed to `goversion publish -release-assets-dir` |
 
-Set `seed-proxy: false` for private modules or releases that must not contact a module proxy.
-
+Set `seed-proxy: false` (or `"publish": {"noProxy": true}` in `.config/goversion.json`) for private modules or releases that must not contact a module proxy.
+Publication-only inputs require `publish: true`.
 
 Publication is resumable.
-Rerunning `goversion publish` reuses matching remote refs and an existing GitHub Release before continuing incomplete work such as proxy verification.
+Rerunning `goversion publish` reuses matching remote refs and an existing GitHub Release (re-uploading configured assets with `--clobber`) before continuing incomplete work such as proxy verification.
 
-### Identity and hooks
+### Identity and credentials
 
 | Input | Default | Description |
 |---|---|---|
 | `git-username` | `github.actor` | Local release commit author name |
 | `git-email` | actor noreply address | Local release commit author email |
 | `github-token` | `github.token` | Token used for HTTPS Git authentication and `gh` |
-| `pre-publish` | none | Trusted shell command run after local release creation and before publication |
-| `post-publish` | none | Trusted shell command run after successful publication handling |
 
-Hooks receive:
+### Publish hooks
 
-- `GOVERSION_OLD_VERSION`
-- `GOVERSION_NEW_VERSION`
-- `GO_BUMP_TAG`
-- `GO_BUMP_COMMIT`
-- `GO_BUMP_BRANCH`
+`pre-publish` and `post-publish` are delegated directly to `goversion publish` so local releases and CI workflows execute hooks identically.
+Hooks run in `workdir` (planned rather than executed under `publish-dry-run: true`) and receive `goversion`'s structured environment variables:
 
-GitHub tokens are removed from hook environments.
+- `GOVERSION_VERSION`
+- `GOVERSION_TAG`
+- `GOVERSION_COMMIT`
+- `GOVERSION_BRANCH`
+- `GOVERSION_MODULE_PATH`
+- `GOVERSION_DRY_RUN`
+
+GitHub tokens are removed from local versioning (`goversion <bump>` and `-post-bump`).
+During `goversion publish`, publish hooks run as trusted repository-controlled commands within the publication environment.
 
 ## Outputs
 

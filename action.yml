@@ -15,51 +15,62 @@ inputs:
     description: Repository-relative Go module directory containing the pinned goversion tool.
     required: false
     default: .
-  version-file:
-    description: Goversion version file relative to workdir.
+  config:
+    description: Optional goversion JSON config file relative to workdir. Defaults to goversion auto-discovery (.config/goversion.json, goversion.json, .goversion.json).
     required: false
-    default: ./version.go
+  version-file:
+    description: Optional goversion version file relative to workdir, overriding repository config.
+    required: false
   files:
-    description: Newline-delimited additional files passed as repeated goversion -file flags.
+    description: Newline-delimited additional files passed as repeated goversion -file flags, overriding repository config.
     required: false
   bump-files:
-    description: Newline-delimited files passed as repeated goversion -bump-file flags.
+    description: Newline-delimited files passed as repeated goversion -bump-file flags, overriding repository config.
     required: false
   post-bump:
-    description: Executable relative to workdir, passed to goversion -post-bump.
+    description: Executable relative to workdir, passed to goversion -post-bump, overriding repository config.
+    required: false
+  skip-docs:
+    description: Optional boolean (true or false) passed to goversion -skip-docs, overriding repository config.
     required: false
   publish:
     description: Run goversion publish after creating and validating the local release.
     required: false
     default: 'true'
   publish-dry-run:
-    description: Run goversion publish -dry without changing remote state.
+    description: Run goversion publish -dry without executing publish hooks or changing remote state.
     required: false
     default: 'false'
   remote:
-    description: Git remote passed to goversion publish.
+    description: Optional Git remote passed to goversion publish -remote, overriding repository config.
     required: false
-    default: origin
   proxy:
-    description: Go module proxy passed to goversion publish.
+    description: Optional Go module proxy passed to goversion publish -proxy, overriding repository config.
     required: false
-    default: https://proxy.golang.org
   publish-timeout:
-    description: Per-command Go duration passed to goversion publish -timeout.
+    description: Optional per-command Go duration passed to goversion publish -timeout, overriding repository config.
     required: false
-    default: 2m
   create-release:
-    description: Create or reuse a GitHub Release through gh during publication.
+    description: Optional boolean (true or false) controlling GitHub Release creation and asset uploads via -no-release, overriding repository config.
     required: false
-    default: 'true'
   seed-proxy:
-    description: Seed and verify the configured Go module proxy during publication.
+    description: Optional boolean (true or false) controlling Go module proxy seeding via -no-proxy, overriding repository config.
     required: false
-    default: 'true'
   major-branch:
-    description: Pass -major-branch to goversion publish to maintain the moving major action branch (for example v1).
+    description: Optional boolean (true or false) passed to goversion publish -major-branch to maintain the moving vN branch, overriding repository config.
     required: false
-    default: 'false'
+  pre-publish:
+    description: Optional trusted shell command passed to goversion publish -pre-publish, overriding repository config.
+    required: false
+  post-publish:
+    description: Optional trusted shell command passed to goversion publish -post-publish, overriding repository config.
+    required: false
+  release-assets:
+    description: Newline-delimited file paths or globs relative to workdir passed as repeated goversion publish -release-asset flags, overriding repository config.
+    required: false
+  release-assets-dir:
+    description: Optional directory relative to workdir passed to goversion publish -release-assets-dir, overriding repository config.
+    required: false
   git-username:
     description: Name for the local version commit. Defaults to github.actor.
     required: false
@@ -68,12 +79,6 @@ inputs:
     required: false
   github-token:
     description: Token used for authenticated HTTPS Git publication and gh. Defaults to github.token.
-    required: false
-  pre-publish:
-    description: Trusted shell command run after local release creation and before publication.
-    required: false
-  post-publish:
-    description: Trusted shell command run after successful publication handling.
     required: false
 
 outputs:
@@ -99,7 +104,7 @@ outputs:
     description: Whether goversion publication preflight completed successfully.
     value: ${{ steps.bump.outputs.publish-dry-run }}
   major-branch:
-    description: Moving major action branch updated by this release, or empty when disabled.
+    description: Moving major action branch updated or planned by this release, or empty when disabled.
     value: ${{ steps.bump.outputs.major-branch }}
 
 runs:
@@ -112,10 +117,12 @@ runs:
         VERSION_TYPE: ${{ inputs.version-type }}
         NEW_VERSION: ${{ inputs.new-version }}
         WORKDIR: ${{ inputs.workdir }}
+        CONFIG: ${{ inputs.config }}
         VERSION_FILE: ${{ inputs.version-file }}
         FILES: ${{ inputs.files }}
         BUMP_FILES: ${{ inputs.bump-files }}
         POST_BUMP: ${{ inputs.post-bump }}
+        SKIP_DOCS: ${{ inputs.skip-docs }}
         PUBLISH: ${{ inputs.publish }}
         PUBLISH_DRY_RUN: ${{ inputs.publish-dry-run }}
         REMOTE: ${{ inputs.remote }}
@@ -124,10 +131,12 @@ runs:
         CREATE_RELEASE: ${{ inputs.create-release }}
         SEED_PROXY: ${{ inputs.seed-proxy }}
         MAJOR_BRANCH: ${{ inputs.major-branch }}
-        GIT_USERNAME: ${{ inputs.git-username }}
-        GIT_EMAIL: ${{ inputs.git-email }}
         PRE_PUBLISH: ${{ inputs.pre-publish }}
         POST_PUBLISH: ${{ inputs.post-publish }}
+        RELEASE_ASSETS: ${{ inputs.release-assets }}
+        RELEASE_ASSETS_DIR: ${{ inputs.release-assets-dir }}
+        GIT_USERNAME: ${{ inputs.git-username }}
+        GIT_EMAIL: ${{ inputs.git-email }}
         GH_TOKEN: ${{ inputs.github-token || github.token }}
         GITHUB_ACTOR: ${{ github.actor }}
       run: "$GITHUB_ACTION_PATH/scripts/go-bump.sh"
