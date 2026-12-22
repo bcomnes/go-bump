@@ -172,9 +172,56 @@ Keep validation in the build hook if it must run against the exact release commi
     github-token: ${{ github.token }}
 ```
 
-### Multiple runners: publish first, then build and attach binaries
+### Multiple runners: collect artifacts before publishing (recommended)
 
-Use this pattern when targets require toolchains on different hosts, such as native Linux, macOS, and Windows CGO builds.
+Pin a version of `goversion` that supports draft-first publishing for repositories with immutable releases enabled.
+The action uses the `goversion` version registered in the consumer module; no new action inputs are needed.
+
+1. **Prepare the release once.** In the `go-bump` job, push the release commit and tag without creating a GitHub Release by using the overrides below.
+   If you use `publish: false` instead, the commit and tag remain local until you transfer or push them explicitly.
+2. **Build on each runner.** Check out the exact `release-tag` output from the preparation job, build the target archive, and save it using `actions/upload-artifact` with a unique name per target.
+   These jobs do not need `contents: write`.
+3. **Publish in one dependent job.** Wait for the full matrix to succeed, check out the same tag, download the artifacts into `dist/`, and check that every expected target is present before publishing.
+   Use `contents: write` and set `GH_TOKEN` for `gh`.
+   Invoke `goversion publish` directly; invoking `go-bump` again would bump the version a second time.
+
+Add these overrides to the preparation job's existing `go-bump` inputs:
+
+```yaml
+create-release: 'false'
+seed-proxy: 'false'
+major-branch: 'false'
+run-publish-hooks: 'false'
+upload-release-assets: 'false'
+```
+
+From the selected module directory in the detached tag checkout, publish with:
+
+```bash
+go tool github.com/bcomnes/goversion/v2 publish -tag "$RELEASE_TAG" \
+  -no-release=false -major-branch=false -pre-publish= -release-assets-dir dist
+```
+
+The empty `-pre-publish` override prevents the local build hook from rebuilding the collected archives.
+If your repository has additional configured asset patterns or a post-publish hook, make sure they also apply to the fan-in job or override them there.
+If you need to advance a moving major branch, use normal publish mode from the prepared release branch at the exact release commit instead of `-tag`.
+
+### Multiple runners: stage directly to a draft (opt-in)
+
+If builders need to upload directly to GitHub rather than use workflow artifacts, pin a version of `goversion` that supports split publishing.
+After preparing the remote tag, have **one coordinator** create the draft with `goversion publish -tag "$RELEASE_TAG" -stage-release` before starting the matrix.
+Scope the coordinator's build hooks and asset inputs to any files it owns, or disable them if it only creates the draft.
+
+Each builder checks out that tag and runs `goversion publish -tag "$RELEASE_TAG" -stage-release` with asset inputs scoped to its own uniquely named files.
+After all builders succeed, a single dependent job checks out the same tag and runs `goversion publish -tag "$RELEASE_TAG" -finalize-release`, passing one `-expected-release-asset <name>` for each expected upload.
+For these explicit-tag commands, pass `-major-branch=false` if the module config enables a moving major branch.
+Jobs that stage or finalize the draft need `contents: write` and `GH_TOKEN`.
+See the [staged release workflow](https://github.com/bcomnes/goversion#stage-and-finalize-a-multi-host-release-opt-in) for details.
+
+### Multiple runners: publish first (mutable releases only)
+
+Use this pattern only for repositories where published releases remain mutable.
+GitHub rejects asset uploads to an immutable release after publication; use artifact fan-in or direct draft staging instead.
 Keep the local config above, but set both `run-publish-hooks: 'false'` and `upload-release-assets: 'false'` in the CI release step.
 The first clears the configured pre- and post-publish hooks so the release runner does not attempt the local build; the second clears inherited asset paths so publication does not look for a missing `dist/`.
 The release job still creates the GitHub Release and publishes the module.
@@ -307,7 +354,9 @@ See [Publishing release binaries](#publishing-release-binaries) for how to combi
 Publication-only inputs require `publish: true`.
 
 Publication is resumable.
-Rerunning `goversion publish` reuses matching remote refs and an existing GitHub Release (re-uploading configured assets with `--clobber`) before continuing incomplete work such as proxy verification.
+With draft-first `goversion`, rerunning `goversion publish` reuses matching remote refs and resumes a draft before continuing incomplete work such as proxy verification.
+For an already published release, it can replace assets with `--clobber` only if the release is mutable.
+For an immutable release, it checks configured assets against their published digests without modifying them.
 
 ### Identity and credentials
 
@@ -373,10 +422,12 @@ Repository maintainers can find the self-release procedure in [`CONTRIBUTING.md`
 
 1. Validates the selected root or nested module, clean worktree, attached branch, version, and canonical local tag.
 2. Atomically pushes only incomplete exact branch and tag refs.
-3. Creates or reuses a GitHub Release with generated notes when authenticated `gh` is available.
+3. With draft-first `goversion`, creates or resumes a draft, uploads configured assets, and publishes the draft only after uploads succeed.
+   An already-published immutable release is reused only if any configured assets match their published digests.
 4. Seeds and verifies the module through the configured Go proxy.
 
-Missing or unauthenticated `gh` causes `goversion` to warn and skip the GitHub Release while continuing publication.
+Missing or unauthenticated `gh` is fatal when GitHub Release creation is enabled and release assets are configured.
+Otherwise, standard publishing warns and skips the GitHub Release while continuing publication.
 Set `create-release: false` to skip that stage intentionally.
 An authenticated `gh` operation that fails remains fatal.
 
