@@ -108,6 +108,20 @@ jobs:
 The initial test run validates the current source.
 `pre-publish` validates the exact version commit and tag before `goversion publish` changes remote state.
 
+### Immutable and multi-host releases
+
+`go-bump` uses the `goversion` tool registered in the consumer module.
+To try draft-first publishing, pin the `v2.8.0-rc.1` checkpoint (or a later version containing the fix) with `go get -tool github.com/bcomnes/goversion/v2@v2.8.0-rc.1`.
+The existing action inputs are unchanged: `goversion` uploads configured assets to a draft and publishes it once uploads succeed.
+
+For GitHub Actions matrix builds, build from the same release commit on each runner and upload uniquely named workflow artifacts.
+Use a single dependent job to download and check all expected artifacts, then invoke `goversion publish` on the prepared release; do not bump the version again.
+If you prepare the release with `go-bump` and `publish: false`, the commit and tag exist only in that job's checkout until you explicitly transfer or push them.
+
+If builders must upload directly to a shared draft, use the `v2.8.0-rc.2` checkpoint and call `goversion publish -stage-release` on the builders, then `goversion publish -finalize-release` in a single dependent job.
+Give only the jobs that write Git refs or releases `contents: write`.
+See the [staged release workflow](https://github.com/bcomnes/goversion/blob/v2.8.0-rc.2/README.md#stage-and-finalize-a-multi-host-release-opt-in) for draft creation, asset naming, and finalization checks.
+
 For a module in a subdirectory, register `goversion` in that module's `go.mod`, point Go setup at it, and select the module with `workdir`. For example, a module under `tools/widget/` can use:
 
 ```yaml
